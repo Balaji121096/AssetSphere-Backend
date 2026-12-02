@@ -486,10 +486,6 @@ const uploadPurchaseDocument = async (
         // CHECK UPLOADED FILE
         // -------------------------------------------------
 
-        // IMPORTANT:
-        // Route uses upload.single("file")
-        // So multer gives us req.file
-
         if (!req.file) {
 
             return res.status(400).json({
@@ -518,14 +514,6 @@ const uploadPurchaseDocument = async (
             !purchases ||
             purchases.length === 0
         ) {
-
-            // Purchase doesn't exist.
-            // Delete newly uploaded file.
-
-            deletePhysicalFile(
-                req.file.path
-            );
-
 
             return res.status(404).json({
 
@@ -562,15 +550,41 @@ const uploadPurchaseDocument = async (
 
 
         // -------------------------------------------------
-        // NEW FILE PATH
+        // GENERATE FILENAME & METADATA
         // -------------------------------------------------
+
+        const extension =
+            path.extname(
+                req.file.originalname
+            ).toLowerCase();
+
+        const storedFileName =
+            `${documentType}_${purchaseId}_${Date.now()}${extension}`;
 
         const documentPath =
-            req.file.path;
+            `/uploads/purchases/${storedFileName}`;
 
 
         // -------------------------------------------------
-        // UPDATE DATABASE
+        // SAVE BINARY FILE TO MYSQL (VERCEL COMPATIBLE)
+        // -------------------------------------------------
+
+        await purchaseModel.savePurchaseDocumentFile({
+            purchase_id: purchase.purchase_id,
+            vendor_id: purchase.vendor_id,
+            document_type: documentType,
+            document_name: req.file.originalname,
+            stored_file_name: storedFileName,
+            original_file_name: req.file.originalname,
+            file_path: documentPath,
+            mime_type: req.file.mimetype,
+            file_size: req.file.size,
+            file_data: req.file.buffer
+        });
+
+
+        // -------------------------------------------------
+        // UPDATE PURCHASE RECORD DOCUMENT PATH
         // -------------------------------------------------
 
         const result =
@@ -581,18 +595,9 @@ const uploadPurchaseDocument = async (
             );
 
 
-        // -------------------------------------------------
-        // DATABASE UPDATE FAILED
-        // -------------------------------------------------
-
         if (
             result.affectedRows === 0
         ) {
-
-            deletePhysicalFile(
-                documentPath
-            );
-
 
             return res.status(404).json({
 
@@ -607,7 +612,7 @@ const uploadPurchaseDocument = async (
 
 
         // -------------------------------------------------
-        // DELETE OLD FILE
+        // DELETE OLD PHYSICAL FILE IF PRESENT LOCALLY
         // -------------------------------------------------
 
         if (
@@ -648,28 +653,12 @@ const uploadPurchaseDocument = async (
         );
 
 
-        // If multer uploaded the file
-        // but something failed later,
-        // delete that new file.
-
-        if (
-            req.file &&
-            req.file.path
-        ) {
-
-            deletePhysicalFile(
-                req.file.path
-            );
-
-        }
-
-
         res.status(500).json({
 
             success: false,
 
             message:
-                "Failed to upload purchase document"
+                error.message || "Failed to upload purchase document"
 
         });
 
@@ -718,7 +707,30 @@ const getPurchaseDocument = async (
 
 
         // -------------------------------------------------
-        // GET DOCUMENT FROM DATABASE
+        // 1. TRY MYSQL BLOB FIRST (VERCEL PERSISTENT)
+        // -------------------------------------------------
+
+        const dbDocument =
+            await purchaseModel.getPurchaseDocumentFile(
+                purchaseId,
+                documentType
+            );
+
+        if (dbDocument && dbDocument.file_data) {
+            res.setHeader(
+                "Content-Type",
+                dbDocument.mime_type || "application/octet-stream"
+            );
+            res.setHeader(
+                "Content-Disposition",
+                `inline; filename="${dbDocument.original_file_name || dbDocument.stored_file_name}"`
+            );
+            return res.send(dbDocument.file_data);
+        }
+
+
+        // -------------------------------------------------
+        // 2. FALLBACK TO DISK FILE (HISTORICAL FILES)
         // -------------------------------------------------
 
         const rows =
@@ -749,10 +761,6 @@ const getPurchaseDocument = async (
             rows[0].document;
 
 
-        // -------------------------------------------------
-        // DOCUMENT DOESN'T EXIST
-        // -------------------------------------------------
-
         if (!documentPath) {
 
             return res.status(404).json({
@@ -769,30 +777,22 @@ const getPurchaseDocument = async (
         }
 
 
-        // -------------------------------------------------
-        // RESOLVE FILE PATH
-        // -------------------------------------------------
-
-        const filePath =
-            path.isAbsolute(
-                documentPath
-            )
+        const candidatePaths = [
+            path.isAbsolute(documentPath)
                 ? documentPath
-                : path.resolve(
-                    process.cwd(),
-                    documentPath
-                );
-
-
-        // -------------------------------------------------
-        // CHECK FILE EXISTS
-        // -------------------------------------------------
-
-        if (
-            !fs.existsSync(
-                filePath
+                : path.resolve(process.cwd(), documentPath),
+            path.join(
+                __dirname,
+                "..",
+                "uploads",
+                "purchases",
+                path.basename(documentPath.replace(/\\/g, "/"))
             )
-        ) {
+        ];
+
+        const existingPath = candidatePaths.find((p) => fs.existsSync(p));
+
+        if (!existingPath) {
 
             return res.status(404).json({
 
@@ -811,7 +811,7 @@ const getPurchaseDocument = async (
         // -------------------------------------------------
 
         res.sendFile(
-            filePath
+            existingPath
         );
 
     } catch (error) {

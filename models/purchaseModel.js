@@ -476,6 +476,99 @@ const updatePurchaseDocument = async (
 
 
 // =====================================================
+// SAVE PURCHASE DOCUMENT FILE (BLOB IN MYSQL)
+// =====================================================
+
+const savePurchaseDocumentFile = async (docData) => {
+    const {
+        purchase_id,
+        vendor_id,
+        document_type,
+        document_name,
+        stored_file_name,
+        original_file_name,
+        file_path,
+        mime_type,
+        file_size,
+        file_data
+    } = docData;
+
+    // Remove previous document of the same type for this purchase (replace behavior)
+    await db.query(
+        `
+        DELETE FROM purchase_documents
+        WHERE purchase_id = ? AND document_type = ?
+        `,
+        [purchase_id, document_type]
+    );
+
+    const [result] = await db.query(
+        `
+        INSERT INTO purchase_documents
+        (
+            purchase_id,
+            vendor_id,
+            document_type,
+            document_name,
+            stored_file_name,
+            original_file_name,
+            file_path,
+            mime_type,
+            file_size,
+            file_data
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+        [
+            purchase_id,
+            vendor_id,
+            document_type,
+            document_name,
+            stored_file_name,
+            original_file_name,
+            file_path,
+            mime_type,
+            file_size,
+            file_data
+        ]
+    );
+
+    return result;
+};
+
+
+// =====================================================
+// GET PURCHASE DOCUMENT FILE (FROM MYSQL BLOB)
+// =====================================================
+
+const getPurchaseDocumentFile = async (purchaseId, documentType) => {
+    const [rows] = await db.query(
+        `
+        SELECT
+            document_id,
+            purchase_id,
+            vendor_id,
+            document_type,
+            document_name,
+            stored_file_name,
+            original_file_name,
+            file_path,
+            mime_type,
+            file_size,
+            file_data
+        FROM purchase_documents
+        WHERE purchase_id = ? AND document_type = ?
+        ORDER BY document_id DESC
+        LIMIT 1
+        `,
+        [purchaseId, documentType]
+    );
+
+    return rows.length > 0 ? rows[0] : null;
+};
+
+
+// =====================================================
 // DELETE PURCHASE DOCUMENT
 // =====================================================
 
@@ -503,6 +596,14 @@ const deletePurchaseDocument = async (
         );
 
     }
+
+    await db.query(
+        `
+        DELETE FROM purchase_documents
+        WHERE purchase_id = ? AND document_type = ?
+        `,
+        [purchaseId, documentType]
+    );
 
     const [result] = await db.query(
         `
@@ -539,6 +640,10 @@ module.exports = {
     getPurchaseSummary,
 
     getPurchaseDocument,
+
+    savePurchaseDocumentFile,
+
+    getPurchaseDocumentFile,
 
     updatePurchaseDocument,
 
